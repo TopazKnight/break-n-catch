@@ -2,6 +2,6 @@
 # (turn on "Require review from Code Owners" in your branch ruleset).
 # Replace the examples with the GitHub usernames of your group, then remove the leading "# ".
 #
-# /.github/   @coordinator-username @security-scanner-username
-# /security/  @coordinator-username @security-scanner-username
-# /scripts/   @coordinator-username @test-engineer-username
+/.github/   @nomedcode @erumiii
+/security/  @nomedcode @erumiii
+/scripts/   @nomedcode @Leoszi666
