@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  NODE_VERSION: "24"
+  NODE_VERSION: "26.15.0"
 
 jobs:
   secret-scan:
@@ -64,14 +64,9 @@ jobs:
     name: build-scan-test
     needs: [secret-scan, unit-test, dependency-audit]
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write     # push the image to ghcr.io
-      id-token: write     # get a Sigstore certificate to sign the attestation
-      attestations: write # store the attestation
     outputs:
-      image: ${{ steps.push.outputs.image }}
-      digest: ${{ steps.push.outputs.digest }}
+      image-id: ${{ steps.save-image.outputs.image-id }}
+      artifact-id: ${{ steps.upload-image.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@v7
 
@@ -81,34 +76,9 @@ jobs:
       - name: Scan image (tags, non-root user, OS and Node.js end of life)
         run: bash security/check-image.sh blog-api:ci Dockerfile
 
-      - name: Login Docker Hub for Scout
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: docker/login-action@v4
+      - uses: actions/setup-node@v7
         with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Install Docker Scout CLI
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/docker/scout-cli/v1.30.0/install.sh -o "$RUNNER_TEMP/install-scout.sh"
-          sh "$RUNNER_TEMP/install-scout.sh" v1.30.0
-          docker scout version
-
-      - name: Docker Scout HIGH and CRITICAL vulnerability gate
-        id: scout
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          docker scout cves --only-severity critical,high --exit-code \
-            --output cve-report.txt local://blog-api:ci
-
-      - name: Upload CVE report
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.scout.outcome == 'success' || steps.scout.outcome == 'failure')
-        uses: actions/upload-artifact@v7
-        with:
-          name: cve-report
-          path: cve-report.txt
-          if-no-files-found: warn
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Integration test against the running container
         run: |
@@ -117,10 +87,83 @@ jobs:
           docker run -d --name blog-api-test -p 3000:3000 -e ADMIN_TOKEN="$TEST_TOKEN" blog-api:ci
           bash scripts/integration-test.sh http://localhost:3000 "$TEST_TOKEN" || { docker logs blog-api-test; exit 1; }
 
-      # Only on main: publish and attest the exact image that passed every gate above.
+      - name: Save the tested image
+        id: save-image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          IMAGE_ID="$(docker image inspect --format '{{.Id}}' blog-api:ci)"
+          docker save --output "$RUNNER_TEMP/blog-api.tar" blog-api:ci
+          echo "image-id=$IMAGE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the tested image
+        id: upload-image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: blog-api-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/blog-api.tar
+          if-no-files-found: error
+
+  publish-image:
+    name: publish-image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build-scan-test
+    runs-on: ubuntu-latest
+    environment: release-scan
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Download the tested image
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-scan-test.outputs.artifact-id }}
+          path: ${{ runner.temp }}
+
+      - name: Load and check the image ID
+        env:
+          EXPECTED_ID: ${{ needs.build-scan-test.outputs.image-id }}
+        run: |
+          docker load --input "$RUNNER_TEMP/blog-api.tar"
+          ACTUAL_ID="$(docker image inspect --format '{{.Id}}' blog-api:ci)"
+          if [[ -z "$EXPECTED_ID" || "$ACTUAL_ID" != "$EXPECTED_ID" ]]; then
+            echo "::error::Loaded image ID does not match the tested image ID"
+            exit 1
+          fi
+
+      - name: Login Docker Hub for Scout
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Install Docker Scout CLI
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/docker/scout-cli/v1.30.0/install.sh -o "$RUNNER_TEMP/install-scout.sh"
+          sh "$RUNNER_TEMP/install-scout.sh" v1.30.0
+          docker scout version
+
+      - name: Docker Scout HIGH and CRITICAL vulnerability gate
+        id: scout
+        run: |
+          docker scout cves --only-severity critical,high --exit-code \
+            --output cve-report.txt local://blog-api:ci
+
+      - name: Upload CVE report
+        if: always() && (steps.scout.outcome == 'success' || steps.scout.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: cve-report-${{ github.run_attempt }}
+          path: cve-report.txt
+          if-no-files-found: error
+
       - name: Push image to GitHub Container Registry
         id: push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
@@ -132,17 +175,23 @@ jobs:
           # The very first push to a new ghcr.io package is sometimes denied while GitHub creates
           # the package; a retry a few seconds later succeeds.
           for attempt in 1 2 3; do
-            docker push "$TAG" && break
+            if PUSH_OUTPUT="$(docker push "$TAG")"; then
+              printf '%s\n' "$PUSH_OUTPUT"
+              break
+            fi
             [ "$attempt" = 3 ] && exit 1
             echo "Push attempt $attempt failed, retrying in 15 seconds"
             sleep 15
           done
-          REPO_DIGEST="$(docker image inspect --format '{{index .RepoDigests 0}}' "$TAG")"
+          DIGEST="$(awk '$2 == "digest:" {print $3}' <<<"$PUSH_OUTPUT")"
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Could not identify the pushed image digest"
+            exit 1
+          fi
           echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
-          echo "digest=${REPO_DIGEST#*@}" >> "$GITHUB_OUTPUT"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Attest the image (signed build provenance)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/attest@v4
         with:
           subject-name: ${{ steps.push.outputs.image }}
@@ -153,7 +202,7 @@ jobs:
   deploy-production:
     name: deploy-production
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: build-scan-test
+    needs: publish-image
     runs-on: ubuntu-latest
     environment: production
     permissions:
@@ -173,5 +222,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
-          IMAGE_REF: ${{ needs.build-scan-test.outputs.image }}@${{ needs.build-scan-test.outputs.digest }}
+          IMAGE_REF: ${{ needs.publish-image.outputs.image }}@${{ needs.publish-image.outputs.digest }}
         run: bash scripts/deploy.sh "$IMAGE_REF"

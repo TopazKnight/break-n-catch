@@ -9,6 +9,25 @@ set -euo pipefail
 
 IMAGE_REF="${1:?usage: deploy.sh <image reference>}"
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY,,}"
+export -n ADMIN_TOKEN
+
+if [[ "$IMAGE_REF" == "$IMAGE_REPO@"* ]]; then
+  digest="${IMAGE_REF#*@}"
+elif [[ "$IMAGE_REF" == "$IMAGE_REPO:"* && "${IMAGE_REF#"$IMAGE_REPO":}" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+  if ! digest="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$IMAGE_REF")"; then
+    echo "::error::DEPLOY REFUSED: could not resolve the image tag to a digest"
+    exit 1
+  fi
+else
+  echo "::error::DEPLOY REFUSED: expected a tagged or digest-pinned image from $IMAGE_REPO"
+  exit 1
+fi
+if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::DEPLOY REFUSED: invalid image digest"
+  exit 1
+fi
+IMAGE_REF="$IMAGE_REPO@$digest"
 
 echo "== 1/3 Verifying the attestation of $IMAGE_REF"
 if ! gh attestation verify "oci://$IMAGE_REF" \
@@ -20,14 +39,14 @@ if ! gh attestation verify "oci://$IMAGE_REF" \
   exit 1
 fi
 
-if [ -z "${ADMIN_TOKEN:-}" ]; then
-  echo "::error::ADMIN_TOKEN is empty. Add it under Settings > Secrets and variables > Actions."
+if [[ ! "${ADMIN_TOKEN:-}" =~ [^[:space:]] ]]; then
+  echo "::error::ADMIN_TOKEN is empty. Configure it in the production environment."
   exit 1
 fi
 
 echo "== 2/3 Starting the verified image (simulated production)"
 docker rm -f production >/dev/null 2>&1 || true
-docker run -d --name production -p 8080:3000 -e ADMIN_TOKEN="$ADMIN_TOKEN" "$IMAGE_REF"
+ADMIN_TOKEN="$ADMIN_TOKEN" docker run -d --name production -p 8080:3000 -e ADMIN_TOKEN "$IMAGE_REF"
 
 echo "== 3/3 Smoke test"
 for _ in $(seq 1 30); do
