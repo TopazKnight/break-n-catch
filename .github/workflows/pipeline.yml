@@ -142,7 +142,7 @@ jobs:
           echo "digest=${REPO_DIGEST#*@}" >> "$GITHUB_OUTPUT"
 
       - name: Attest the image (signed build provenance)
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/attest@v4
         with:
           subject-name: ${{ steps.push.outputs.image }}
