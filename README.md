@@ -72,9 +72,10 @@ push, attest or deploy. That is why the integration test makes its own throwaway
    - optional: fill in `.github/CODEOWNERS` and tick **Require review from Code Owners**.
 
    From now on, your own changes also go through pull requests.
-6. **Fork pull requests.** Keep **Settings → Actions → General → Approval for running fork pull request
-   workflows** at its default. When an attack PR arrives, press **Approve and run workflows** on it.
-   **Never merge an attack PR.** Close it after you have recorded the result.
+6. **Fork pull requests.** Open the PR from your fork against this repository’s `main` branch.
+   Use the PR’s **Checks** tab to see results. If GitHub requests approval, a maintainer reviews
+   the PR and selects **Approve and run workflows**. Save the workflow run link with your evidence
+   and close exercise PRs without merging.
 
 ## Run it on your laptop
 
