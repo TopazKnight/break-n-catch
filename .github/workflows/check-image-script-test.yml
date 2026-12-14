@@ -10,9 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
+      
       - name: Build image
         run: docker build -t blog-api:ci .
 
+      - name: Gather CVEs Image Information
+        run: bash security/check-cve-osv.sh
+      
       - name: Scan image (tags, non-root user, OS, Node.js end of life, and CVEs (High & Critical Only)
         run: bash security/check-image.sh blog-api:ci Dockerfile
