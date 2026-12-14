@@ -35,8 +35,9 @@ function isAuthorized(req, adminToken) {
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
-function createApp({ adminToken }) {
-  if (!adminToken) {
+function createApp({ adminToken = process.env.ADMIN_TOKEN } = {}) {
+  const token = (adminToken || '').trim();
+  if (!token) {
     throw new Error('ADMIN_TOKEN is not set, refusing to start');
   }
 
@@ -61,7 +62,7 @@ function createApp({ adminToken }) {
     }
 
     if (req.method === 'POST' && pathname === '/posts') {
-      if (!isAuthorized(req, adminToken)) {
+      if (!isAuthorized(req, token)) {
         return send(res, 401, { error: 'unauthorized' });
       }
       let body;
