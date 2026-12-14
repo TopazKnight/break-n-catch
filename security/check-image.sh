@@ -158,6 +158,8 @@ fi
 # STEP 5: no package or Node.js runtime with a known HIGH/CRITICAL CVE
 # ---------------------------------------------------------------------------
 echo "== 5. HIGH and CRITICAL CVEs"
+docker scout cves --only-severity critical,high --exit-code \
+  --output cve-report.txt "local://$IMAGE"
 case $? in
   0) pass "no HIGH or CRITICAL CVE reported by Docker Scout" ;;
   2) fail "Docker Scout reported HIGH or CRITICAL CVEs, see the list above" ;;
