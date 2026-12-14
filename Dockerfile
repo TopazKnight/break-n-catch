@@ -1,4 +1,4 @@
-FROM node:16
+FROM node:26.14.0-alpine3.23 AS builder
 
 WORKDIR /app
 
@@ -7,5 +7,15 @@ RUN npm ci --omit=dev
 
 COPY src ./src
 
+FROM dhi.io/node:26.14.0-alpine3.23 AS runtime
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+COPY --from=builder /app /app
+
 EXPOSE 3000
-CMD ["node", "src/server.js"]
+
+ENTRYPOINT ["node"]
+CMD ["src/server.js"]
