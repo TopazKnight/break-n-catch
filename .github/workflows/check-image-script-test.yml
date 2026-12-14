@@ -24,6 +24,8 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/docker/scout-cli/main/install.sh -o install-scout.sh
           sh install-scout.sh
+          docker scout cves --only-severity critical,high --exit-code \
+          --output cve-report.txt blog-api:ci
       
       - name: Scan image (tags, non-root user, OS, Node.js end of life, and CVEs (High & Critical Only)
         run: bash security/check-image.sh blog-api:ci Dockerfile
