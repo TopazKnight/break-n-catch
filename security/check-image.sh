@@ -7,9 +7,9 @@
 #   1. a FROM line uses no tag or the "latest" tag (the build is not reproducible),
 #   2. the image runs as root,
 #   3. the operating system inside the image is past its end of life (no more security fixes),
-#   4. the Node.js runtime inside the image is past its end of life.
-#   5. the image has HIGH & CRITICAL secerity CVE.
-# End-of-life dates live in security/eol-data.txt.
+#   4. the Node.js runtime inside the image is past its end of life,
+#   5. the image has a HIGH or CRITICAL severity CVE listed in security/cve-data.txt.
+# End-of-life dates live in security/eol-data.txt, known CVEs in security/cve-data.txt.
 set -uo pipefail
 
 IMAGE="${1:?usage: check-image.sh <image> [Dockerfile]}"
@@ -25,6 +25,10 @@ fail() { echo "FAIL  $*"; errors=$((errors + 1)); }
 
 lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 
+# Stop early if the inputs are missing, otherwise the results would be misleading
+[ -f "$DOCKERFILE" ] || { echo "ERROR $DOCKERFILE not found" >&2; exit 2; }
+docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "ERROR image $IMAGE not found" >&2; exit 2; }
+
 eol_check() { # <kind> <version> <label>
   local eol
   eol="$(awk -v k="$1" -v v="$2" '$1 == k && $2 == v { print $3 }' "$EOL_DATA")"
@@ -37,6 +41,54 @@ eol_check() { # <kind> <version> <label>
   fi
 }
 
+# Print one file from the image without starting it
+image_file() { # <path>
+  local cid
+  cid="$(docker create "$IMAGE")" || return 1
+  docker cp -L "$cid:$1" - 2>/dev/null | tar -xO 2>/dev/null
+  docker rm "$cid" >/dev/null
+}
+
+# Print "name source version" for every installed OS package
+list_packages() { # <os id>
+  case "$1" in
+    alpine)
+      { image_file /lib/apk/db/installed || image_file /usr/lib/apk/db/installed; } |
+        awk -F: '$1 == "P" { p = $2 } $1 == "V" { v = $2 } $1 == "o" { o = $2 }
+                 /^$/ { if (p) print p, (o ? o : p), v; p = o = v = "" }
+                 END  { if (p) print p, (o ? o : p), v }'
+      ;;
+    debian | ubuntu)
+      image_file /var/lib/dpkg/status |
+        awk 'function out() { if (p && ok) print p, (s ? s : p), v; p = s = v = ""; ok = 0 }
+             $1 == "Package:" { p = $2 }
+             $1 == "Source:"  { s = $2 }
+             $1 == "Version:" { v = $2 }
+             /^Status: .* installed$/ { ok = 1 }
+             /^$/ { out() }
+             END  { out() }'
+      ;;
+  esac
+}
+
+# Compare with the image's own package manager, so distro version rules are respected.
+# Returns 0 = older than the fix, 1 = already fixed, 2 = could not compare
+older_than() { # <os id> <installed> <fixed>
+  local out rc
+  if [ "$1" = "alpine" ]; then
+    out="$(docker run --rm --network none --entrypoint apk "$IMAGE" version -t "$2" "$3")" || return 2
+    [ "$out" = "<" ]
+  else
+    docker run --rm --network none --entrypoint dpkg "$IMAGE" --compare-versions "$2" lt "$3"
+    rc=$?
+    [ "$rc" -le 1 ] || return 2
+    return "$rc"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# STEP 1: every FROM line must be pinned to a tag or digest
+# ---------------------------------------------------------------------------
 echo "== 1. Base image tags in $DOCKERFILE"
 stages=" "
 while read -r line; do
@@ -65,6 +117,9 @@ while read -r line; do
   [ -n "$stage" ] && stages+="$stage "
 done < <(grep -iE '^[[:space:]]*FROM[[:space:]]' "$DOCKERFILE")
 
+# ---------------------------------------------------------------------------
+# STEP 2: the container must not run as root
+# ---------------------------------------------------------------------------
 echo "== 2. User the container runs as"
 user="$(docker image inspect --format '{{.Config.User}}' "$IMAGE")"
 case "$user" in
@@ -72,10 +127,12 @@ case "$user" in
   *) pass "image runs as user '$user'" ;;
 esac
 
+# ---------------------------------------------------------------------------
+# STEP 3: the operating system must still be supported
+# ---------------------------------------------------------------------------
 echo "== 3. Operating system inside the image"
-cid="$(docker create "$IMAGE")"
-os_release="$(docker cp -L "$cid:/etc/os-release" - 2>/dev/null | tar -xO 2>/dev/null)"
-docker rm "$cid" >/dev/null
+os_id="" os_version=""
+os_release="$(image_file /etc/os-release)"
 if [ -z "$os_release" ]; then
   warn "no /etc/os-release in the image, cannot tell which OS it uses"
 else
@@ -85,6 +142,9 @@ else
   eol_check "$os_id" "$os_version" "operating system"
 fi
 
+# ---------------------------------------------------------------------------
+# STEP 4: the Node.js runtime must still be supported
+# ---------------------------------------------------------------------------
 echo "== 4. Node.js runtime inside the image"
 node_version="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" |
   sed -n 's/^NODE_VERSION=//p')"
@@ -94,6 +154,9 @@ else
   eol_check node "${node_version%%.*}" "Node.js $node_version"
 fi
 
+# ---------------------------------------------------------------------------
+# STEP 5: no package or Node.js runtime with a known HIGH/CRITICAL CVE
+# ---------------------------------------------------------------------------
 echo "== 5. HIGH and CRITICAL CVEs"
 if [ ! -f "$CVE_DATA" ]; then
   fail "$CVE_DATA not found, CVEs cannot be checked"
