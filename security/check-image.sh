@@ -15,7 +15,6 @@ set -uo pipefail
 IMAGE="${1:?usage: check-image.sh <image> [Dockerfile]}"
 DOCKERFILE="${2:-Dockerfile}"
 EOL_DATA="$(dirname "$0")/eol-data.txt"
-CVE_DATA="$(dirname "$0")/cve-data.txt"
 TODAY="$(date -u +%F)"
 errors=0
 
