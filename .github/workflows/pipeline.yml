@@ -152,7 +152,7 @@ jobs:
 
   deploy-production:
     name: deploy-production
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build-scan-test
     runs-on: ubuntu-latest
     environment: production
