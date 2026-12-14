@@ -9,7 +9,7 @@
 #   3. the operating system inside the image is past its end of life (no more security fixes),
 #   4. the Node.js runtime inside the image is past its end of life,
 #   5. ARG or ENV contains hardcoded secret 
-# End-of-life dates live in security/eol-data.txt, known CVEs in security/cve-data.txt.
+# End-of-life dates live in security/eol-data.txt.
 set -uo pipefail
 
 IMAGE="${1:?usage: check-image.sh <image> [Dockerfile]}"
@@ -41,48 +41,21 @@ eol_check() { # <kind> <version> <label>
 }
 
 # Print one file from the image without starting it
-image_file() { # <path>
-  local cid
+image_file() {
+  local cid rc=0
+
   cid="$(docker create "$IMAGE")" || return 1
-  docker cp -L "$cid:$1" - 2>/dev/null | tar -xO 2>/dev/null
-  docker rm "$cid" >/dev/null
-}
 
-# Print "name source version" for every installed OS package
-list_packages() { # <os id>
-  case "$1" in
-    alpine)
-      { image_file /lib/apk/db/installed || image_file /usr/lib/apk/db/installed; } |
-        awk -F: '$1 == "P" { p = $2 } $1 == "V" { v = $2 } $1 == "o" { o = $2 }
-                 /^$/ { if (p) print p, (o ? o : p), v; p = o = v = "" }
-                 END  { if (p) print p, (o ? o : p), v }'
-      ;;
-    debian | ubuntu)
-      image_file /var/lib/dpkg/status |
-        awk 'function out() { if (p && ok) print p, (s ? s : p), v; p = s = v = ""; ok = 0 }
-             $1 == "Package:" { p = $2 }
-             $1 == "Source:"  { s = $2 }
-             $1 == "Version:" { v = $2 }
-             /^Status: .* installed$/ { ok = 1 }
-             /^$/ { out() }
-             END  { out() }'
-      ;;
-  esac
-}
+  docker cp -L "$cid:$1" - 2>/dev/null |
+    tar -xO 2>/dev/null || rc=$?
 
-# Compare with the image's own package manager, so distro version rules are respected.
-# Returns 0 = older than the fix, 1 = already fixed, 2 = could not compare
-older_than() { # <os id> <installed> <fixed>
-  local out rc
-  if [ "$1" = "alpine" ]; then
-    out="$(docker run --rm --network none --entrypoint apk "$IMAGE" version -t "$2" "$3")" || return 2
-    [ "$out" = "<" ]
-  else
-    docker run --rm --network none --entrypoint dpkg "$IMAGE" --compare-versions "$2" lt "$3"
-    rc=$?
-    [ "$rc" -le 1 ] || return 2
-    return "$rc"
-  fi
+  docker rm "$cid" >/dev/null || {
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  }
+
+  return "$rc"
 }
 
 # ---------------------------------------------------------------------------
