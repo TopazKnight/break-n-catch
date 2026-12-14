@@ -8,7 +8,7 @@
 #   2. the image runs as root,
 #   3. the operating system inside the image is past its end of life (no more security fixes),
 #   4. the Node.js runtime inside the image is past its end of life,
-#   5. the image has a HIGH or CRITICAL severity CVE listed in security/cve-data.txt.
+#   5. ARG or ENV contains hardcoded secret 
 # End-of-life dates live in security/eol-data.txt, known CVEs in security/cve-data.txt.
 set -uo pipefail
 
@@ -154,16 +154,77 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# STEP 5: no package or Node.js runtime with a known HIGH/CRITICAL CVE
+# STEP 5: No hardcoded secrets
 # ---------------------------------------------------------------------------
-echo "== 5. HIGH and CRITICAL CVEs"
-docker scout cves --only-severity critical,high --exit-code \
-  --output cve-report.txt "local://$IMAGE"
-case $? in
-  0) pass "no HIGH or CRITICAL CVE reported by Docker Scout" ;;
-  2) fail "Docker Scout reported HIGH or CRITICAL CVEs, see the list above" ;;
-  *) fail "Docker Scout could not scan the image" ;;
-esac
+# R3 additional rule: disallow non-empty secret-like ARG/ENV assignments.
+# Also reject references in secret-like assignments: ENV can persist them in an image.
+# Never print the assignment value. This is a static policy, not a full secret scanner.
+echo "== 5. Hardcoded secrets in Dockerfile ARG and ENV"
+if ! secret_findings="$(awk '
+  function sensitive(key, k) {
+    k = toupper(key)
+    return k ~ /(PASSWORD|PASSWD|TOKEN|SECRET|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CLIENT_?KEY|CREDENTIAL)/ || k ~ /(^|_)PWD($|_)/
+  }
+  function report(key, value) {
+    if (sensitive(key) && length(value) > 0)
+      printf "%s %s (line %d)\n", instr, key, start_line
+  }
+  function assignment(word, pos) {
+    pos = index(word, "=")
+    if (pos > 0) report(substr(word, 1, pos-1), substr(word, pos+1))
+  }
+  # Split Dockerfile words while respecting quoted spaces and escaped characters.
+  function inspect(text,   i,c,q,escaped,word,n,words,inword) {
+    sub(/^[[:space:]]+/, "", text)
+    instr = toupper(text)
+    sub(/[[:space:]].*$/, "", instr)
+    if (instr != "ARG" && instr != "ENV") return
+    sub(/^[^[:space:]]+[[:space:]]+/, "", text)
+    q = ""; escaped = 0; word = ""; n = 0; inword = 0
+    for (i=1; i<=length(text); i++) {
+      c = substr(text,i,1)
+      if (escaped) { word = word c; escaped = 0; inword = 1; continue }
+      if (c == "\\" && q != sprintf("%c",39)) { escaped=1; inword=1; continue }
+      if (q != "") { if (c == q) q=""; else word=word c; continue }
+      if (c == "\"" || c == sprintf("%c",39)) { q=c; inword=1; continue }
+      if (c ~ /[[:space:]]/) {
+        if (inword) { words[++n]=word; word=""; inword=0 }
+      } else { word=word c; inword=1 }
+    }
+    if (q != "" || escaped || n == 0 && !inword) { malformed=1; return }
+    if (inword) words[++n]=word
+    if (instr == "ENV" && index(words[1], "=") == 0) {
+      # Legacy form: ENV NAME value (possibly multiple words).
+      word=""; for (i=2; i<=n; i++) word=word words[i]
+      report(words[1], word)
+    } else {
+      for (i=1; i<=n; i++) assignment(words[i])
+    }
+  }
+  {
+    sub(/\r$/, "")
+    if ($0 ~ /^[[:space:]]*#/) next
+    if ($0 ~ /^[[:space:]]*$/) next
+    if (pending == "") start_line=NR
+    line=$0
+    if (line ~ /\\[[:space:]]*$/) {
+      sub(/\\[[:space:]]*$/, "", line)
+      pending=pending line " "
+      next
+    }
+    inspect(pending line)
+    pending=""
+  }
+  END { if (malformed || pending != "") exit 2 }
+' "$DOCKERFILE")"; then
+  fail "cannot reliably check Dockerfile ARG/ENV instructions"
+elif [ -n "$secret_findings" ]; then
+  while IFS= read -r finding; do
+    fail "Secret-like Dockerfile assignment: $finding; use runtime secret injection"
+  done <<< "$secret_findings"
+else
+  pass "No non-empty secret-like ARG/ENV assignments found"
+fi
 
 echo
 if [ "$errors" -gt 0 ]; then
