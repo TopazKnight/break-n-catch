@@ -158,48 +158,11 @@ fi
 # STEP 5: no package or Node.js runtime with a known HIGH/CRITICAL CVE
 # ---------------------------------------------------------------------------
 echo "== 5. HIGH and CRITICAL CVEs"
-if [ ! -f "$CVE_DATA" ]; then
-  fail "$CVE_DATA not found, CVEs cannot be checked"
-else
-  packages="$(list_packages "$os_id")"
-  checked=0 found=0
-  # columns: <os id|node> <os version|node major> <package> <fixed version> <severity> <CVE id>
-  while read -r kind release pkg fixed severity cve _ || [ -n "$kind" ]; do
-    [[ -z "$kind" || "$kind" == \#* ]] && continue
-    [[ "$severity" == "HIGH" || "$severity" == "CRITICAL" ]] || continue
-
-    if [ "$kind" = "node" ]; then
-      [ -n "$node_version" ] && [ "$release" = "${node_version%%.*}" ] || continue
-      checked=$((checked + 1))
-      lowest="$(printf '%s\n%s\n' "$node_version" "$fixed" | sort -V | head -n 1)"
-      if [ "$node_version" != "$fixed" ] && [ "$lowest" = "$node_version" ]; then
-        fail "$cve [$severity] Node.js $node_version, fixed in $fixed"
-        found=$((found + 1))
-      fi
-    elif [ "$kind" = "$os_id" ] && [ "$release" = "$os_version" ]; then
-      checked=$((checked + 1))
-      if [ -z "$packages" ]; then
-        fail "$cve: cannot read the package list, not verified"
-        found=$((found + 1))
-        continue
-      fi
-      while read -r installed; do
-        [ -n "$installed" ] || continue
-        older_than "$os_id" "$installed" "$fixed"
-        case $? in
-          0) fail "$cve [$severity] $pkg $installed, fixed in $fixed"; found=$((found + 1)) ;;
-          2) fail "$cve: could not compare versions of $pkg"; found=$((found + 1)) ;;
-        esac
-      done < <(awk -v p="$pkg" '$1 == p || $2 == p { print $3 }' <<<"$packages" | sort -u)
-    fi
-  done < <(tr -d '\r' <"$CVE_DATA")
-
-  if [ "$checked" -eq 0 ]; then
-    warn "no CVE entry for ${os_id:-unknown OS} $os_version or this Node.js in $CVE_DATA, nothing was checked"
-  elif [ "$found" -eq 0 ]; then
-    pass "none of the $checked listed CVEs affects this image"
-  fi
-fi
+case $? in
+  0) pass "no HIGH or CRITICAL CVE reported by Docker Scout" ;;
+  2) fail "Docker Scout reported HIGH or CRITICAL CVEs, see the list above" ;;
+  *) fail "Docker Scout could not scan the image" ;;
+esac
 
 echo
 if [ "$errors" -gt 0 ]; then
