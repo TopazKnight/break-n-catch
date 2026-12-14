@@ -12,19 +12,33 @@ function send(res, status, body) {
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', (chunk) => {
-      data += chunk;
-      if (data.length > MAX_BODY_BYTES) reject(new Error('body too large'));
-    });
-    req.on('end', () => {
+    const chunks = [];
+    let bytes = 0;
+
+    function onData(chunk) {
+      bytes += chunk.length;
+      if (bytes > MAX_BODY_BYTES) {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.resume();
+        reject(new Error('body too large'));
+        return;
+      }
+      chunks.push(chunk);
+    }
+
+    function onEnd() {
       try {
+        const data = Buffer.concat(chunks, bytes).toString('utf8');
         resolve(data ? JSON.parse(data) : {});
       } catch (err) {
         reject(err);
       }
-    });
-    req.on('error', reject);
+    }
+
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('error', reject);
   });
 }
 
@@ -45,7 +59,11 @@ function createApp({ adminToken = process.env.ADMIN_TOKEN } = {}) {
   let nextId = 1;
 
   return http.createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, 'http://localhost');
+    const url = URL.parse(req.url, 'http://localhost');
+    if (!url) {
+      return send(res, 400, { error: 'invalid request URL' });
+    }
+    const { pathname } = url;
     const postMatch = pathname.match(/^\/posts\/(\d+)$/);
 
     if (req.method === 'GET' && pathname === '/health') {
@@ -66,15 +84,20 @@ function createApp({ adminToken = process.env.ADMIN_TOKEN } = {}) {
         return send(res, 401, { error: 'unauthorized' });
       }
       let body;
+      let content;
       try {
         body = await readJson(req);
+        if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+          return send(res, 400, { error: 'invalid JSON body' });
+        }
+        if (typeof body.title !== 'string' || body.title.trim() === '') {
+          return send(res, 400, { error: 'title is required' });
+        }
+        content = String(body.content ?? '');
       } catch {
         return send(res, 400, { error: 'invalid JSON body' });
       }
-      if (typeof body.title !== 'string' || body.title.trim() === '') {
-        return send(res, 400, { error: 'title is required' });
-      }
-      const post = { id: nextId++, title: body.title.trim(), content: String(body.content ?? '') };
+      const post = { id: nextId++, title: body.title.trim(), content };
       posts.push(post);
       return send(res, 201, post);
     }

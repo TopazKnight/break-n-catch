@@ -8,31 +8,33 @@
 #   2. the image runs as root,
 #   3. the operating system inside the image is past its end of life (no more security fixes),
 #   4. the Node.js runtime inside the image is past its end of life,
-#   5. ARG or ENV contains hardcoded secret 
+#   5. ARG or ENV contains a hardcoded secret
+# Required metadata must be available and parseable.
 # End-of-life dates live in security/eol-data.txt.
 set -uo pipefail
 
 IMAGE="${1:?usage: check-image.sh <image> [Dockerfile]}"
 DOCKERFILE="${2:-Dockerfile}"
 EOL_DATA="$(dirname "$0")/eol-data.txt"
-TODAY="$(date -u +%F)"
+TODAY="$(date -u +%F)" || exit 2
 errors=0
 
 pass() { echo "PASS  $*"; }
-warn() { echo "WARN  $*"; }
 fail() { echo "FAIL  $*"; errors=$((errors + 1)); }
 
 lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 
 # Stop early if the inputs are missing, otherwise the results would be misleading
 [ -f "$DOCKERFILE" ] || { echo "ERROR $DOCKERFILE not found" >&2; exit 2; }
+[ -r "$EOL_DATA" ] || { echo "ERROR $EOL_DATA is not readable" >&2; exit 2; }
 docker image inspect "$IMAGE" >/dev/null 2>&1 || { echo "ERROR image $IMAGE not found" >&2; exit 2; }
 
 eol_check() { # <kind> <version> <label>
   local eol
-  eol="$(awk -v k="$1" -v v="$2" '$1 == k && $2 == v { print $3 }' "$EOL_DATA")"
-  if [ -z "$eol" ]; then
-    warn "$3: $1 $2 is not listed in $EOL_DATA, add its end-of-life date"
+  if ! eol="$(awk -v k="$1" -v v="$2" '$1 == k && $2 == v { print $3 }' "$EOL_DATA")"; then
+    fail "$3: could not read $EOL_DATA"
+  elif [[ ! "$eol" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    fail "$3: $1 $2 needs one valid end-of-life date in $EOL_DATA"
   elif [[ ! "$eol" > "$TODAY" ]]; then
     fail "$3: $1 $2 reached end of life on $eol and no longer gets security fixes"
   else
@@ -62,6 +64,10 @@ image_file() {
 # STEP 1: every FROM line must be pinned to a tag or digest
 # ---------------------------------------------------------------------------
 echo "== 1. Base image tags in $DOCKERFILE"
+if ! from_lines="$(grep -iE '^[[:space:]]*FROM[[:space:]]' "$DOCKERFILE")"; then
+  echo "ERROR could not read FROM instructions in $DOCKERFILE" >&2
+  exit 2
+fi
 stages=" "
 while read -r line; do
   # FROM [--platform=...] <image> [AS <stage>]
@@ -87,29 +93,34 @@ while read -r line; do
     fi
   fi
   [ -n "$stage" ] && stages+="$stage "
-done < <(grep -iE '^[[:space:]]*FROM[[:space:]]' "$DOCKERFILE")
+done <<<"$from_lines"
 
 # ---------------------------------------------------------------------------
 # STEP 2: the container must not run as root
 # ---------------------------------------------------------------------------
 echo "== 2. User the container runs as"
-user="$(docker image inspect --format '{{.Config.User}}' "$IMAGE")"
-case "$user" in
-  "" | root | 0 | 0:* | root:*) fail "image runs as root, add a non-root USER (the node images ship a user named node)" ;;
-  *) pass "image runs as user '$user'" ;;
-esac
+if ! user="$(docker image inspect --format '{{.Config.User}}' "$IMAGE")"; then
+  fail "could not inspect the image user"
+elif [[ -z "$user" || "$user" =~ ^(root|0+)(:|$) ]]; then
+  fail "image runs as root, add a non-root USER (the node images ship a user named node)"
+else
+  pass "image runs as user '$user'"
+fi
 
 # ---------------------------------------------------------------------------
 # STEP 3: the operating system must still be supported
 # ---------------------------------------------------------------------------
 echo "== 3. Operating system inside the image"
 os_id="" os_version=""
-os_release="$(image_file /etc/os-release)"
-if [ -z "$os_release" ]; then
-  warn "no /etc/os-release in the image, cannot tell which OS it uses"
+if ! os_release="$(image_file /etc/os-release)" || [ -z "$os_release" ]; then
+  fail "could not read /etc/os-release in the image"
 else
   os_id="$(sed -n 's/^ID=//p' <<<"$os_release" | tr -d '"')"
   os_version="$(sed -n 's/^VERSION_ID=//p' <<<"$os_release" | tr -d '"')"
+  os_like="$(sed -n 's/^ID_LIKE=//p' <<<"$os_release" | tr -d '"')"
+  if [[ "$os_id" == dhi && "$os_like" == alpine ]]; then
+    os_id=alpine
+  fi
   [ "$os_id" = "alpine" ] && os_version="$(cut -d. -f1,2 <<<"$os_version")"
   eol_check "$os_id" "$os_version" "operating system"
 fi
@@ -118,10 +129,11 @@ fi
 # STEP 4: the Node.js runtime must still be supported
 # ---------------------------------------------------------------------------
 echo "== 4. Node.js runtime inside the image"
-node_version="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" |
-  sed -n 's/^NODE_VERSION=//p')"
-if [ -z "$node_version" ]; then
-  warn "NODE_VERSION is not set in the image, cannot tell which Node.js it uses"
+if ! node_version="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" |
+  sed -n 's/^NODE_VERSION=//p')"; then
+  fail "could not inspect the image Node.js version"
+elif [[ ! "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][[:alnum:].-]+)?$ ]]; then
+  fail "NODE_VERSION is missing or invalid in the image"
 else
   eol_check node "${node_version%%.*}" "Node.js $node_version"
 fi
