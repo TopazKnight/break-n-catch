@@ -1,4 +1,4 @@
-FROM node:26.15.0-alpine3.24 AS builder
+FROM node:26.14.0-alpine3.23 AS builder
 
 WORKDIR /app
 
@@ -7,7 +7,7 @@ RUN npm ci --omit=dev
 
 COPY src ./src
 
-FROM dhi.io/node:26.15.0-alpine3.23@sha256:1b565d4b6b49948f64f5c6275d025ca18ca22acdc3791129c2651bbf3b24df24 AS runtime
+FROM dhi.io/node:26.14.0-alpine3.23 AS runtime
 
 WORKDIR /app
 

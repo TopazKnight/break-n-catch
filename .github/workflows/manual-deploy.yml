@@ -1,4 +1,4 @@
-# Try to deploy an image by hand from main. The same check as the pipeline decides:
+# Try to deploy any image by hand. The same attestation check as the pipeline decides:
 #   ghcr.io/<owner>/<repo>:sha-<commit>  built by pipeline.yml on main -> deployed
 #   nginx:latest, or an image pushed from a laptop                     -> DEPLOY REFUSED
 name: Manual deploy (attestation required)
@@ -19,7 +19,6 @@ permissions:
 jobs:
   deploy:
     name: manual-deploy
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:
