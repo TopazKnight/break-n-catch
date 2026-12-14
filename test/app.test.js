@@ -217,6 +217,39 @@ test('U20: ASCII body over the 100 KiB limit is rejected', async () => {
   assert.deepEqual(await res.json(), { error: 'invalid JSON body' });
 });
 
+test('the body limit accepts exactly 100 KiB and rejects one more UTF-8 byte', async () => {
+  const token = crypto.randomUUID();
+  await withFreshServer(token, async (base) => {
+    const size = 100 * 1024 - Buffer.byteLength('{"title":"a","content":""}');
+    const content = 'é'.repeat(size / 2);
+    const headers = `Bearer ${token}`;
+    const tooLarge = await postRaw(base, JSON.stringify({ title: 'a', content: content + 'x' }), headers);
+    assert.equal(tooLarge.status, 400);
+    assert.deepEqual(await tooLarge.json(), { error: 'invalid JSON body' });
+
+    const exact = await postRaw(base, JSON.stringify({ title: 'a', content }), headers);
+    assert.equal(exact.status, 201);
+    assert.deepEqual(await exact.json(), { id: 1, title: 'a', content });
+  });
+});
+
+test('invalid post bodies leave the service healthy and the next post id unchanged', async () => {
+  const token = crypto.randomUUID();
+  await withFreshServer(token, async (base) => {
+    const headers = `Bearer ${token}`;
+    for (const body of [null, [], false, 1, 'text', { title: 'a', content: { toString: null } }]) {
+      const res = await postRaw(base, JSON.stringify(body), headers);
+      assert.equal(res.status, 400);
+      await res.json();
+    }
+    assert.deepEqual(await (await fetch(`${base}/health`)).json(), { status: 'ok' });
+    assert.deepEqual(await (await fetch(`${base}/posts`)).json(), []);
+    const res = await postRaw(base, JSON.stringify({ title: 'valid' }), headers);
+    assert.equal(res.status, 201);
+    assert.deepEqual(await res.json(), { id: 1, title: 'valid', content: '' });
+  });
+});
+
 test('U21: responses use application/json content type', async () => {
   const ok = await fetch(`${baseUrl}/health`);
   assert.match(ok.headers.get('content-type'), /^application\/json/);
