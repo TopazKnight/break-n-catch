@@ -105,6 +105,6 @@ docker rm -f blog-api
 | `denied` at the end of `Push image` on the very first run | The step retries by itself; if all attempts fail, press **Re-run failed jobs** |
 | Attest step fails about the plan or visibility | The repository must be **public** |
 | `ADMIN_TOKEN is empty` in deploy | Add the secret to the `production` environment |
-| Fork PR shows "workflow awaiting approval" | Expected. Press **Approve and run workflows** |
+| Fork PR shows "workflow awaiting approval" | A maintainer reviews the PR and approves the run if GitHub requests it. See step 6. |
 | `npm ci` complains that the lock file is out of sync | Run `npm install` locally and commit `package-lock.json` |
 | Image policy cannot find an end-of-life date | Confirm the OS or Node.js lifecycle and update `security/eol-data.txt` |
