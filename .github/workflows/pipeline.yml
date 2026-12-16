@@ -73,7 +73,7 @@ jobs:
       - name: Build image
         run: docker build -t blog-api:ci .
 
-      - name: Scan image (tags, non-root user, OS and Node.js end of life)
+      - name: Scan image (tags, non-root user, OS, Node.js end of life, hardcoded secret, whitelist command)
         run: bash security/check-image.sh blog-api:ci Dockerfile
 
       - uses: actions/setup-node@v7
