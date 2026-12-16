@@ -20,7 +20,8 @@ RULES=(
   "Google API key"      ""   "AIza[0-9A-Za-z_-]{35}"
   "Private key"         ""   "-----BEGIN [A-Z ]*PRIVATE KEY-----"
   "Password in URL"     ""   "[a-zA-Z][a-zA-Z0-9+.-]*://[^/:@[:space:]]+:[^/@[:space:]]+@"
-  "Hardcoded secret"    "-i" "(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[a-z0-9_]*[\"']?[[:space:]]*[:=][[:space:]]*[\"'][^\"'[:space:]$][^\"'[:space:]]{7,}[\"']"
+  "Hardcoded secret"    "-i" '[a-z0-9_-]*(pass(word|wd)?|pwd|secret|token|tkn|auth|cred(ential)?|api[_-]?key|access[_-]?key|private[_-]?key|signing[_-]?key)[a-z0-9_-]*["'\''`]?[[:space:]]*[:=][[:space:]]*["'\''`][^"'\''`[:space:]$][^"'\''`]{3,}["'\''`]'
+
 )
 
 findings=0
