@@ -1,4 +1,3 @@
-ARG TAG=latest
 FROM node:26.15.0-alpine3.24 AS builder
 
 WORKDIR /app
