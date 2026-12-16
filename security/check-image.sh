@@ -141,7 +141,6 @@ fi
 # ---------------------------------------------------------------------------
 # STEP 5: No hardcoded secrets
 # ---------------------------------------------------------------------------
-# R3 additional rule: disallow non-empty secret-like ARG/ENV assignments.
 # Also reject references in secret-like assignments: ENV can persist them in an image.
 # Never print the assignment value. This is a static policy, not a full secret scanner.
 echo "== 5. Hardcoded secrets in Dockerfile ARG and ENV"
@@ -209,6 +208,67 @@ elif [ -n "$secret_findings" ]; then
   done <<< "$secret_findings"
 else
   pass "No non-empty secret-like ARG/ENV assignments found"
+fi
+
+# ---------------------------------------------------------------------------
+# STEP 6: only whitelisted Dockerfile instructions are allowed
+# ---------------------------------------------------------------------------
+echo "== 6. Dockerfile instructions (allowed: $ALLOWED_INSTRUCTIONS)"
+violations="$(awk -v allowed="$ALLOWED_INSTRUCTIONS" '
+  function check(inst) {
+    if (!(inst in ok)) printf "%d %s\n", start, inst
+  }
+  function process(text,    w, inst, t, m) {
+    sub(/^[ \t]+/, "", text)
+    split(text, w, /[ \t]+/)
+    inst = toupper(w[1])
+    check(inst)
+    if (inst == "ONBUILD") { inst = toupper(w[2]); check(inst) }   # ONBUILD <instruction>
+    if (inst == "RUN" || inst == "COPY" || inst == "ADD") {        # heredoc: <<EOF, <<-EOF, <<"EOF"
+      t = text
+      while (match(t, "<<-?[ \t]*[\"\047]?[A-Za-z_][A-Za-z0-9_]*")) {
+        m = substr(t, RSTART, RLENGTH)
+        hn++; hs[hn] = (m ~ /^<<-/)
+        sub("^<<-?[ \t]*[\"\047]?", "", m); hd[hn] = m
+        t = substr(t, RSTART + RLENGTH)
+      }
+    }
+  }
+  BEGIN {
+    n = split(toupper(allowed), a, " "); for (i = 1; i <= n; i++) ok[a[i]] = 1
+    esc = "\\"; header = 1
+  }
+  {
+    sub(/\r$/, "")
+    if (header) {   # parser directives at the top, e.g. "# escape=`"
+      if ($0 ~ /^#[ \t]*escape[ \t]*=[ \t]*./) { e = $0; sub(/[ \t]+$/, "", e); esc = substr(e, length(e), 1); next }
+      if ($0 ~ /^#[ \t]*[A-Za-z]+[ \t]*=/) next
+      header = 0
+    }
+    if (hn > 0) {   # inside a heredoc body
+      if (hi == 0) hi = 1
+      t = $0; if (hs[hi]) sub(/^\t+/, "", t)
+      if (t == hd[hi]) { hi++; if (hi > hn) { hn = 0; hi = 0 } }
+      next
+    }
+    if ($0 ~ /^[ \t]*#/ || $0 ~ /^[ \t]*$/) next   # comment or empty line, also inside a continuation
+    tmp = $0; sub(/[ \t]+$/, "", tmp)
+    more = (tmp != "" && substr(tmp, length(tmp), 1) == esc)
+    if (more) tmp = substr(tmp, 1, length(tmp) - 1)
+    if (cont) text = text " " tmp; else { text = tmp; start = NR }
+    cont = more
+    if (cont) next
+    process(text)
+  }
+  END { if (cont) process(text) }
+' "$DOCKERFILE")"
+
+if [ -z "$violations" ]; then
+  pass "all Dockerfile instructions are whitelisted"
+else
+  while read -r lineno inst; do
+    fail "$DOCKERFILE line $lineno: $inst is not allowed (allowed: $ALLOWED_INSTRUCTIONS)"
+  done <<<"$violations"
 fi
 
 echo
