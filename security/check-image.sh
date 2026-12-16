@@ -16,6 +16,7 @@ set -uo pipefail
 IMAGE="${1:?usage: check-image.sh <image> [Dockerfile]}"
 DOCKERFILE="${2:-Dockerfile}"
 EOL_DATA="$(dirname "$0")/eol-data.txt"
+ALLOWED_INSTRUCTIONS="${ALLOWED_INSTRUCTIONS:-FROM WORKDIR COPY RUN ENV EXPOSE ENTRYPOINT CMD}"
 TODAY="$(date -u +%F)" || exit 2
 errors=0
 
