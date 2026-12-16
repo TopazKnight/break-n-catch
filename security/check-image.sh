@@ -9,6 +9,7 @@
 #   3. the operating system inside the image is past its end of life (no more security fixes),
 #   4. the Node.js runtime inside the image is past its end of life,
 #   5. ARG or ENV contains a hardcoded secret
+#   6. the image contains command outside the whitelist
 # Required metadata must be available and parseable.
 # End-of-life dates live in security/eol-data.txt.
 set -uo pipefail
