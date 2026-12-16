@@ -10,7 +10,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, integration/phase-1]
+    branches: [main]
 
 # Least privilege: every job gets read-only access unless it asks for more.
 permissions:
