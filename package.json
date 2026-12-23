@@ -11,5 +11,8 @@
   "engines": {
     "node": "26.x"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "dependencies": {
+    "lodash": "^4.17.20"
+  }
 }
